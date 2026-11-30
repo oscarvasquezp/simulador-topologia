@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<title>Estado Red Acceso — Lambayeque v23</title>
+<title>Estado Red Acceso — Lambayeque v24</title>
 <script>
 // Implementación SHA-256 pura en JS (FIPS 180-4), sin dependencias.
 // Se usa en vez de crypto.subtle porque el archivo puede abrirse como
@@ -519,9 +519,13 @@ canvas{display:block}
         <input type="month" id="rep-mes" onchange="renderReportes()">
         <select id="rep-sub" onchange="renderReportes()"><option value="todos">Todos</option><option value="tx">Red de TX</option><option value="otros">Otras causas</option></select>
       </span>
-      <button class="rbtn" onclick="descargarReporteActual()">⬇ Excel — alarmas activas</button>
-      <button class="rbtn" onclick="descargarReporteAcum()">⬇ Excel — acumulado del mes</button>
-      <button class="rbtn" onclick="descargarCierreMesAnterior()" title="Libro del mes anterior congelado a fin de mes: las averías que seguían activas figuran como Activo y pasan al libro del mes nuevo (columna ARRASTRADO = SÍ)">⬇ Cierre del mes anterior</button>
+      <span id="rep-dd" style="position:relative;display:inline-block"><button class="rbtn" onclick="toggleDescargas(event)">⬇ Descargas ▾</button>
+        <div id="rep-dd-menu" style="display:none;position:absolute;right:0;top:100%;z-index:60;background:#101720;border:1px solid #2a3442;border-radius:8px;padding:8px;min-width:230px">
+          <button class="rbtn" style="display:block;width:100%;margin-bottom:6px;text-align:left" onclick="descargarReporteActual()">⬇ Excel — alarmas activas</button>
+          <button class="rbtn" style="display:block;width:100%;margin-bottom:10px;text-align:left" onclick="descargarReporteAcum()">⬇ Excel — acumulado del mes</button>
+          <button id="dd-ant" class="rbtn" style="display:block;width:100%;margin-bottom:6px;text-align:left" onclick="descargarDisponibilidad(-1)">⬇ Disponibilidad</button>
+          <button id="dd-act" class="rbtn" style="display:block;width:100%;text-align:left" onclick="descargarDisponibilidad(0)">⬇ Disponibilidad</button>
+        </div></span>
     </div>
   </div>
   <div id="rep-info">Cargando…</div>
@@ -3818,6 +3822,73 @@ cargarTodo();   // carga automática al abrir la página
 programarRefrescoHorario();   // v17: recarga cada 30 min (:07 y :37)
 setInterval(refrescarOverridesRemoto,90000);   // v17: cambios de otros compañeros en <2 min
 
+</script>
+<script>
+// v24 · Matriz «NN_DISPONIBILIDAD_CONSOLIDADO_Mes» (hoja BD_Cortes) generada en el navegador desde el Drive
+const DISP_HDR=["ROW", "FAULT ID", "Node Name", "Duration", "On-Time", "Problem Description", "Off-Time", "N° Incidencia", "TIEMPO DD:HH:MM:SS", "DIAS FUERA DE SERVICIO", "HORAS FUERA DE SERVICIO", "SEMANA", "MES", "TIPO INCIDENCIA", "SUBTIPO DE INCIDENCIA", "REMEDI (FO) / AUTIN  (OTROS)", "RECLAMO A CONCESIONARIA", "Fallo de AC NetEco", "Perdida de comunicación NetEco", "AUTONOMÍA DE BATERÍAS", "AUTONOMÍA EN HORAS", "EXCLUSIÓN - DETALLE", "INFORME DE INTERRUPCIÓN (SI/NO)", "ACREDITÓ REPARACIÓN EN CAMPO - USO DE TDD (SI/NO)", "TIEMPO EXCLUIBLE", "HORAS FUERA DE SERVICIO CON EXCLUSIONES", "EXCLUSIÓN - CARTA", "sumatotal horas", "comentarios", "depende", "nodos impactados", "LATITUD", "LONGITUD", "codigo unico2", "NOMBRE DEL NODO", "tipo de nodo", "TIEMPO DE INCIDENCIA", "AUTONOMÍA BATERIAS", "TIEMPO DE EXCLUSIÓN", "TERMINO DE LA DISTANCIA EN HORAS", "nodo transporte", "power off", "Power On-Time2", "DEPARTAMENTO", "PROVINCIA", "DISTRITO", "LOCALIDAD", "tipo nodo D/I/T"];
+const MESN=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+function mesOff(o){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()+o);return d;}
+function rotuloDisp(){[[-1,'dd-ant'],[0,'dd-act']].forEach(([o,id])=>{const e=document.getElementById(id);if(e)e.textContent='⬇ Disponibilidad '+MESN[mesOff(o).getMonth()];});}
+function toggleDescargas(ev){ev.stopPropagation();rotuloDisp();const m=document.getElementById('rep-dd-menu');m.style.display=m.style.display==='block'?'none':'block';}
+document.addEventListener('click',()=>{const m=document.getElementById('rep-dd-menu');if(m)m.style.display='none';});
+const _b64=r=>Uint8Array.from(atob(r.data),c=>c.charCodeAt(0));
+async function _fuente(t){const r=await prx('get',t);if(!r||!r.ok)throw new Error('Fuente no disponible en el Drive: '+t);return r;}
+const _fecha=v=>{if(v instanceof Date)return v;if(!v)return null;const d=new Date(String(v).replace(' ','T'));return isNaN(d)?null:d;};
+const _dia=d=>new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();
+const _p2=x=>String(x).padStart(2,'0');
+const _fmt=d=>d.getFullYear()+'-'+_p2(d.getMonth()+1)+'-'+_p2(d.getDate())+' '+_p2(d.getHours())+':'+_p2(d.getMinutes())+':'+_p2(d.getSeconds());
+function _filas(ws,h0){const a=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});const h=a[h0].map(x=>String(x).replace(/\s+/g,' ').trim());return a.slice(h0+1).map(r=>{const o={};h.forEach((k,i)=>{if(k)o[k]=r[i];});return o;});}
+async function descargarDisponibilidad(off){
+  try{
+    flash('Generando matriz de disponibilidad…','ok');
+    const f=mesOff(off),anio=f.getFullYear(),mes=f.getMonth(),H=864e5;
+    const [rInf,rBd,rFit,rRec]=await Promise.all([_fuente('hist_infinera'),_fuente('bd'),_fuente('tareas_fitel'),prx('reclamos')]);
+    const wbd=XLSX.read(_b64(rBd),{type:'array'}),bd={},porInf={},nom={},nid={};
+    _filas(wbd.Sheets['BD_COMPLETA'],1).forEach(r=>{const c=String(r['CÓDIGO']||'').trim();if(!/^(LA|CA)\d+/.test(c)||String(r['ESTADO']||'').toUpperCase()==='INACTIVO')return;bd[c]={tipo:r['TIPO'],red:r['RED DISTRITAL'],padres:String(r['CÓD. PADRE']||'').match(/(?:LA|CA)\d+/g)||[]};if(r['NOMBRE INFINERA'])porInf[String(r['NOMBRE INFINERA']).trim().toUpperCase()]=c;});
+    _filas(wbd.Sheets['Nombres'],0).forEach(r=>{nom[String(r['CODIGO UNICO']).trim()]=r;});
+    const wt=wbd.Sheets[wbd.SheetNames.find(n=>n.startsWith('Listado Tellabs'))];
+    XLSX.utils.sheet_to_json(wt,{defval:''}).forEach(r=>{const k=String(r['node_id']||r['Node ID']||r['Node Id']||'').trim();if(k&&!nid[k])nid[k]=String(r['node_name']||r['Node Name']||'').trim();});
+    const ev=[],porCod={},rs={};
+    new TextDecoder('utf-8').decode(_b64(rInf)).replace(/^\uFEFF/,'').split(/\r?\n/).slice(1).filter(Boolean).map(l=>l.split(';')).forEach(([id,n,s,e,c])=>{
+      const nm=nid[n.trim()],cod=nm&&porInf[nm.toUpperCase()],d0=_fecha(s),d1=_fecha(e);if(!cod||!d0||!d1)return;
+      if(c.trim()==='1376264')(rs[cod]=rs[cod]||[]).push(d0);
+      else if(c.trim()==='255'){const o={id:id.trim(),cod,nm,s:d0,e:d1,dur:(d1-d0)/1000};ev.push(o);(porCod[cod]=porCod[cod]||[]).push(o);}});
+    ev.forEach(o=>{o.reset=(rs[o.cod]||[]).some(t=>t>=o.e-25*60000&&t<=+o.e+2*60000);});
+    const cov=(o,p)=>{let t=0;(porCod[p]||[]).forEach(x=>{const a=Math.max(x.s,o.s),b=Math.min(x.e,o.e);if(b>a)t+=b-a;});return t/Math.max(1,o.e-o.s);};
+    const padreEv=o=>{const ps=(bd[o.cod]||{}).padres||[];if(!ps.length||!ps.every(p=>cov(o,p)>=.5))return null;const c=[];ps.forEach(p=>(porCod[p]||[]).forEach(x=>{if(x.s<o.e&&x.e>o.s)c.push(x);}));return c.sort((a,b)=>a.s-b.s)[0]||null;};
+    const raiz=(o,d=0)=>{const p=padreEv(o);return(!p||p===o||d>12)?o:raiz(p,d+1);};
+    const man=(overrides_global&&overrides_global.causas)||{},MAPA={ENERGETICO:'Corte de energía',PRONATEL:'Red de TX',RADIO:'Radio',AVERIA:'Avería de Equipos'};
+    const tipoDe=o=>{if(o.dur<900)return'Microcorte';if(o.tipo)return o.tipo;const m=man[o.cod];
+      if(m&&MAPA[m.causa]&&m.on_time===_fmt(o.s))return(o.tipo=MAPA[m.causa]);
+      const r=raiz(o);return(o.tipo=(r!==o&&r.dur>=900)?tipoDe(r):(o.reset&&o.dur<168*3600?'Corte de energía':((bd[o.cod]||{}).tipo==='DISTRITAL'?'Red de TX':'Radio')));};
+    const wf=XLSX.read(_b64(rFit),{type:'array',cellDates:true}),tPor={};
+    XLSX.utils.sheet_to_json(wf.Sheets[wf.SheetNames[0]],{defval:''}).forEach(r=>{const i=_fecha(r['Createtime']),st=String(r['Task Status']).trim(),fn=st==='canceled'?_fecha(r['Cancel Time']):(_fecha(r['Complete Time'])||_fecha(r['First Complete Time']));if(!i)return;const c=String(r['Site Id']).trim();(tPor[c]=tPor[c]||[]).push({id:r['Task Id'],i,f:fn,st});});
+    const cm=(cod,s,e)=>{const l=tPor[cod]||[],sd=_dia(s),ed=_dia(e),a=l.filter(t=>_dia(t.i)<=ed&&(t.f?_dia(t.f):1e15)>=sd);return a.length?a:l.filter(t=>t.f&&((_dia(t.i)===sd-H&&_dia(t.f)===sd-H)||(_dia(t.i)===ed+H&&_dia(t.f)===ed+H)));};
+    const cmDe=o=>{let a=cm(o.cod,o.s,o.e);if(!a.length){const r=raiz(o);if(r!==o)a=cm(r.cod,r.s,r.e).filter(t=>t.st!=='canceled'||(t.f&&(t.f-t.i)/36e5>=6));}return[...new Set(a.map(t=>t.id))].join(' / ');};
+    const RC={};(rRec.archivos||[]).forEach(a=>{const w=XLSX.read(_b64(a),{type:'array',cellDates:true});XLSX.utils.sheet_to_json(w.Sheets[w.SheetNames[0]],{defval:''}).forEach(r=>{const d=_fecha(r['FECHA']),c=String(r['CÓDIGO ÚNICO']).trim();if(d&&c)(RC[c]=RC[c]||[]).push({d:_dia(d),r:String(r['RECLAMO']).trim()});});});
+    const rec=(cod,s,e)=>{const l=RC[cod]||[],sd=_dia(s),ed=_dia(e),a=l.filter(x=>x.d>=sd&&x.d<=ed);return a.length?a:l.filter(x=>x.d===sd-H||x.d===ed+H);};
+    const recDe=(o,tx)=>{let a=rec(o.cod,o.s,o.e);if(!a.length&&!tx){const r=raiz(o);if(r!==o)a=rec(r.cod,r.s,r.e);}return[...new Set(a.map(x=>x.r))].join('/');};
+    const sel=ev.filter(o=>o.e.getFullYear()===anio&&o.e.getMonth()===mes).sort((a,b)=>a.e-b.e),grupo={};
+    sel.forEach(o=>{if(o.dur>=900){const r=raiz(o);grupo[r.id]=(grupo[r.id]||0)+1;}});
+    const dd=s=>{s=Math.round(s);return Math.floor(s/86400)+':'+Math.floor(s%86400/3600)+':'+_p2(Math.floor(s%3600/60))+':'+_p2(s%60);};
+    const sem=d=>{const t=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())),n=t.getUTCDay()||7;t.setUTCDate(t.getUTCDate()+4-n);return Math.ceil(((t-Date.UTC(t.getUTCFullYear(),0,1))/H+1)/7);};
+    const rows=sel.map((o,i)=>{const t=tipoDe(o),micro=t==='Microcorte',tx=t==='Red de TX',r=raiz(o),dep=!micro&&r!==o,horas=Math.round(o.dur/36)/100,N=nom[o.cod]||{},ni=grupo[r.id]||1,red=(nom[r.cod]||{}).TRANSPORTE||(bd[r.cod]||{}).red||'';
+      const det=micro?'menor a 15 minutos':tx?(dep?'depende de corte de servicio en la red '+red:'Se reporta incidente crítico en el Proyecto Lambayeque, correspondiente a un corte de servicio que viene afectando la red '+red):
+        t==='Corte de energía'?(dep?'depende de '+r.nm+', ':'')+'interrupción de servicio por corte de energía comercial':t==='Radio'?'interrupción de servicio por interferencia de radioenlace':'';
+      const exc=(!micro&&(tx||t==='Radio'||t==='Avería de Equipos'))?horas:0;
+      const v={'ROW':i+1,'FAULT ID':o.id,'Node Name':o.nm,'Duration':dd(o.dur),'On-Time':_fmt(o.s),'Problem Description':'Network element unavailable','Off-Time':_fmt(o.e),'TIEMPO DD:HH:MM:SS':o.dur/86400,'DIAS FUERA DE SERVICIO':o.dur/86400,
+        'HORAS FUERA DE SERVICIO':horas,'SEMANA':String(sem(o.e)),'MES':_p2(o.e.getMonth()+1)+'-'+o.e.getFullYear(),'TIPO INCIDENCIA':t,'SUBTIPO DE INCIDENCIA':micro?'':(t==='Avería de Equipos'?'Avería de equipamiento':'Imprevisto'),
+        'Fallo de AC NetEco':' ','Perdida de comunicación NetEco':' ','AUTONOMÍA DE BATERÍAS':'00:00:00','AUTONOMÍA EN HORAS':0,'EXCLUSIÓN - DETALLE':det,'INFORME DE INTERRUPCIÓN (SI/NO)':micro?'NO':'SI','TIEMPO EXCLUIBLE':exc,
+        'HORAS FUERA DE SERVICIO CON EXCLUSIONES':Math.round((horas-exc)*100)/100,'sumatotal horas':(micro||dep)?0:Math.round(horas*ni*100)/100,'depende':micro?'':(dep?'SI':'NO'),'nodos impactados':micro?' - ':ni,
+        'LATITUD':N['Y_LAT'],'LONGITUD':N['X_LONG'],'codigo unico2':o.cod,'NOMBRE DEL NODO':N['NOMBRE NODO'],'tipo de nodo':micro?'-':(dep?'DEPENDEIENTE':'PRINCIPAL'),'TIEMPO DE INCIDENCIA':horas,'AUTONOMÍA BATERIAS':0,'TIEMPO DE EXCLUSIÓN':exc,
+        'TERMINO DE LA DISTANCIA EN HORAS':N['TIEMPO HORAS'],'nodo transporte':N['TRANSPORTE'],'DEPARTAMENTO':N['DEPARTAMENTO'],'PROVINCIA':N['PROVINCIA'],'DISTRITO':N['DISTRITO'],'LOCALIDAD':N['LOCALIDAD'],'tipo nodo D/I/T':(bd[o.cod]||{}).tipo};
+      if(!micro){v['REMEDI (FO) / AUTIN  (OTROS)']=tx?'':cmDe(o);v['RECLAMO A CONCESIONARIA']=recDe(o,tx);}
+      return DISP_HDR.map(h=>v[h]===undefined?'':v[h]);});
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([DISP_HDR,...rows]),'BD_Cortes');
+    XLSX.writeFile(wb,_p2(mes+1)+'_DISPONIBILIDAD_CONSOLIDADO_'+MESN[mes]+'.xlsx');
+    flash('Matriz generada: '+rows.length+' eventos','ok');
+  }catch(e){console.error(e);flash('No se pudo generar la matriz: '+e.message,'err');}
+}
 </script>
 </body>
 </html>
