@@ -3868,11 +3868,13 @@ async function descargarDisponibilidad(off){
     ev.forEach(o=>{o.reset=(rs[o.cod]||[]).some(x=>x.t>=o.e-25*60000&&x.t<=+o.e+2*60000);o.po=(rs[o.cod]||[]).filter(x=>x.t>=o.s-10*60000&&x.t<=+o.e+2*60000).sort((a,b)=>b.t-a.t)[0]||null;});
     const cov=(o,p)=>{let t=0;(porCod[p]||[]).forEach(x=>{const a=Math.max(x.s,o.s),b=Math.min(x.e,o.e);if(b>a)t+=b-a;});return t/Math.max(1,o.e-o.s);};
     const padreEv=o=>{const ps=(bd[o.cod]||{}).padres||[];if(!ps.length||!ps.every(p=>cov(o,p)>=.5))return null;const c=[];ps.forEach(p=>(porCod[p]||[]).forEach(x=>{if(x.s<o.e&&x.e>o.s)c.push(x);}));return c.sort((a,b)=>a.s-b.s)[0]||null;};
-    const raiz=(o,d=0)=>{const p=padreEv(o);return(!p||p===o||d>12)?o:raiz(p,d+1);};
+    const _rz={};const raiz=o=>{if(_rz[o.id])return _rz[o.id];const vis=new Set([o]);let c=o,p;while((p=padreEv(c))&&!vis.has(p)){vis.add(p);c=p;}
+      if(p&&vis.has(p))c=[...vis].sort((a,b)=>a.s-b.s)[0]; // anillo: el evento más antiguo del ciclo es la raíz
+      return(_rz[o.id]=c);};
     const man=(overrides_global&&overrides_global.causas)||{},MAPA={ENERGETICO:'Corte de energía',PRONATEL:'Red de TX',RADIO:'Radio',AVERIA:'Avería de Equipos'};
-    const tipoDe=o=>{if(o.dur<900)return'Microcorte';if(o.tipo)return o.tipo;const g=REG[o.id];if(g){if(g.ajuste&&MAPA[g.causa])return(o.tipo=MAPA[g.causa]);if(g.tipo==='Red de TX'||g.tipo==='Corte de energía')return(o.tipo=g.tipo);}const m=man[o.cod];
-      if(m&&MAPA[m.causa]&&m.on_time===_fmt(o.s))return(o.tipo=MAPA[m.causa]);
-      const r=raiz(o);return(o.tipo=(r!==o&&r.dur>=900)?tipoDe(r):(o.reset&&o.dur<168*3600?'Corte de energía':((bd[o.cod]||{}).tipo==='DISTRITAL'?'Red de TX':'Radio')));};
+    const explicito=o=>{const g=REG[o.id];if(g){if(g.ajuste&&MAPA[g.causa])return MAPA[g.causa];if(g.tipo==='Red de TX'||g.tipo==='Corte de energía')return g.tipo;}const m=man[o.cod];return(m&&MAPA[m.causa]&&m.on_time===_fmt(o.s))?MAPA[m.causa]:null;};
+    const propio=o=>explicito(o)||(o.reset&&o.dur<168*3600?'Corte de energía':((bd[o.cod]||{}).tipo==='DISTRITAL'?'Red de TX':'Radio'));
+    const tipoDe=o=>{if(o.dur<900)return'Microcorte';if(o.tipo)return o.tipo;const e=explicito(o);if(e)return(o.tipo=e);const r=raiz(o);return(o.tipo=(r!==o&&r.dur>=900)?(r.tipo||(r.tipo=propio(r))):propio(o));};
     const wf=XLSX.read(_b64(rFit),{type:'array',cellDates:true}),tPor={};
     XLSX.utils.sheet_to_json(wf.Sheets[wf.SheetNames[0]],{defval:''}).forEach(r=>{const i=_fecha(r['Createtime']),st=String(r['Task Status']).trim(),fn=st==='canceled'?_fecha(r['Cancel Time']):(_fecha(r['Complete Time'])||_fecha(r['First Complete Time']));if(!i)return;const c=String(r['Site Id']).trim();(tPor[c]=tPor[c]||[]).push({id:r['Task Id'],i,f:fn,st});});
     const cm=(cod,s,e)=>{const l=tPor[cod]||[],sd=_dia(s),ed=_dia(e),a=l.filter(t=>_dia(t.i)<=ed&&(t.f?_dia(t.f):1e15)>=sd);return a.length?a:l.filter(t=>t.f&&((_dia(t.i)===sd-H&&_dia(t.f)===sd-H)||(_dia(t.i)===ed+H&&_dia(t.f)===ed+H)));};
@@ -3907,7 +3909,7 @@ async function descargarDisponibilidad(off){
     const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([DISP_HDR,...rows]),'BD_Cortes');
     await _guardarXlsx(wb,_p2(mes+1)+'_DISPONIBILIDAD_CONSOLIDADO_'+MESN[mes]+'.xlsx',dir);
     flash('Matriz generada: '+rows.length+' eventos','ok');
-  }catch(e){console.error(e);flash('No se pudo generar la matriz: '+e.message,'err');}
+  }catch(e){console.error(e);flash('No se pudo generar la matriz: '+e.message,'err');try{alert('No se pudo generar la matriz de Disponibilidad:\n'+e.message);}catch(_){}}
 }
 </script>
 </body>
