@@ -57,6 +57,7 @@ function sha256Hex(ascii){
 }
 </script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -3845,9 +3846,32 @@ const _idbGet=async k=>{const d=await _idb();return new Promise(ok=>{const r=d.t
 const _idbSet=async(k,v)=>{const d=await _idb();return new Promise(ok=>{const t=d.transaction('k','readwrite');t.objectStore('k').put(v,k);t.oncomplete=ok;});};
 async function _carpeta(forzar){try{if(!window.showDirectoryPicker)return null;let h=forzar?null:await _idbGet('dir');if(h&&(await h.queryPermission({mode:'readwrite'}))!=='granted'&&(await h.requestPermission({mode:'readwrite'}))!=='granted')h=null;if(!h){h=await showDirectoryPicker({mode:'readwrite',id:'disponibilidad'});await _idbSet('dir',h);}return h;}catch(e){return null;}}
 async function elegirCarpetaDisp(){const h=await _carpeta(true);flash(h?'Carpeta de Disponibilidad: «'+h.name+'»':'No se cambió la carpeta','ok');}
-async function _guardarXlsx(wb,nombre,dir){const buf=XLSX.write(wb,{bookType:'xlsx',type:'array'});
+async function _guardarXlsx(wb,nombre,dir){const buf=(wb&&wb.SheetNames)?XLSX.write(wb,{bookType:'xlsx',type:'array'}):wb;
   if(dir){try{const fh=await dir.getFileHandle(nombre,{create:true}),w=await fh.createWritable();await w.write(buf);await w.close();flash('Guardado en «'+dir.name+'»: '+nombre,'ok');return;}catch(e){console.warn(e);}}
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([buf],{type:'application/octet-stream'}));a.download=nombre;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);flash('Descargado: '+nombre,'ok');}
+const _ci=L=>L.split('').reduce((a,c)=>a*26+c.charCodeAt(0)-64,0)-1;
+const _gr=(L)=>L.split(',').map(_ci);
+async function _xlsxEstilo(rows){
+  if(typeof ExcelJS==='undefined'){const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([DISP_HDR,...rows]),'BD_Cortes');return wb;}
+  const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('BD_Cortes',{views:[{state:'frozen',xSplit:7,ySplit:1}]});
+  ws.addRow(DISP_HDR);rows.forEach(r=>ws.addRow(r));
+  const n=rows.length+1,oscuro=_gr('H,N,O,P,Q,R,S,V,W,X,AC,AD'),rojo=_gr('AH,AI,AJ,AK,AO'),amar=_gr('AP,AQ'),negro=_gr('AR,AS,AT,AU');
+  const rel=c=>({type:'pattern',pattern:'solid',fgColor:{argb:'FF'+c}});
+  DISP_HDR.forEach((h,i)=>{const c=ws.getRow(1).getCell(i+1);let f='4472C4',t='FFFF00';
+    if(oscuro.includes(i))f='262626';else if(rojo.includes(i))f='FF0000';else if(amar.includes(i)){f='FFFF00';t='FF0000';}else if(negro.includes(i)){f='000000';t='FFFFFF';}else if(i===_ci('AV'))f='2F5597';
+    c.fill=rel(f);c.font={name:'Calibri',size:10,bold:true,color:{argb:'FF'+t}};c.alignment={horizontal:'center',vertical:'middle',wrapText:true};});
+  ws.getRow(1).height=54.95;
+  const dos=['TIEMPO DD:HH:MM:SS','DIAS FUERA DE SERVICIO','HORAS FUERA DE SERVICIO','AUTONOMÍA EN HORAS','TIEMPO EXCLUIBLE','HORAS FUERA DE SERVICIO CON EXCLUSIONES','sumatotal horas','TIEMPO DE INCIDENCIA','AUTONOMÍA BATERIAS','TIEMPO DE EXCLUSIÓN','TERMINO DE LA DISTANCIA EN HORAS'].map(h=>DISP_HDR.indexOf(h)+1);
+  dos.forEach(c=>{ws.getColumn(c).numFmt='0.00';});
+  ['LATITUD','LONGITUD'].forEach(h=>{ws.getColumn(DISP_HDR.indexOf(h)+1).numFmt='0.000000';});
+  const w=(h,x)=>{ws.getColumn(DISP_HDR.indexOf(h)+1).width=x;};
+  DISP_HDR.forEach((h,i)=>{ws.getColumn(i+1).width=13;});w('ROW',7.9);w('FAULT ID',12);w('Node Name',34);w('On-Time',19);w('Off-Time',19);w('EXCLUSIÓN - DETALLE',56);w('NOMBRE DEL NODO',30);
+  for(let r=2;r<=n;r++){const k=ws.getRow(r).getCell(DISP_HDR.indexOf('HORAS FUERA DE SERVICIO')+1);k.alignment={horizontal:'center'};}
+  const K=DISP_HDR.indexOf('HORAS FUERA DE SERVICIO')+1,kl=ws.getColumn(K).letter;
+  ws.addConditionalFormatting({ref:kl+'2:'+kl+n,rules:[{type:'cellIs',operator:'lessThan',formulae:[0.25],priority:1,style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFC7CE'}},font:{color:{argb:'FF9C0006'}}}}]});
+  ws.autoFilter={from:{row:1,column:1},to:{row:1,column:DISP_HDR.length}};
+  return await wb.xlsx.writeBuffer();
+}
 async function descargarDisponibilidad(off){
   try{
     flash('Generando matriz de disponibilidad…','ok');
@@ -3906,7 +3930,7 @@ async function descargarDisponibilidad(off){
         'TERMINO DE LA DISTANCIA EN HORAS':N['TIEMPO HORAS'],'nodo transporte':N['TRANSPORTE'],'power off':o.po?o.po.id:'','Power On-Time2':o.po?_fmt(o.po.t):'','DEPARTAMENTO':N['DEPARTAMENTO'],'PROVINCIA':N['PROVINCIA'],'DISTRITO':N['DISTRITO'],'LOCALIDAD':N['LOCALIDAD'],'tipo nodo D/I/T':(bd[o.cod]||{}).tipo};
       if(!micro){v['REMEDI (FO) / AUTIN  (OTROS)']=tx?'':cmDe(o);v['RECLAMO A CONCESIONARIA']=recDe(o,tx);}
       return DISP_HDR.map(h=>v[h]===undefined?'':v[h]);});
-    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([DISP_HDR,...rows]),'BD_Cortes');
+    const wb=await _xlsxEstilo(rows);
     await _guardarXlsx(wb,_p2(mes+1)+'_DISPONIBILIDAD_CONSOLIDADO_'+MESN[mes]+'.xlsx',dir);
     flash('Matriz generada: '+rows.length+' eventos','ok');
   }catch(e){console.error(e);flash('No se pudo generar la matriz: '+e.message,'err');try{alert('No se pudo generar la matriz de Disponibilidad:\n'+e.message);}catch(_){}}
